@@ -1,0 +1,9 @@
+{application, erl_llm, [
+    {description, "Provider-neutral Erlang LLM contract and minimal runtime"},
+    {vsn, "0.1.0-dev"},
+    {registered, []},
+    {applications, [kernel, stdlib]},
+    {modules, []},
+    {licenses, ["Apache-2.0"]},
+    {links, [{"GitHub", "https://github.com/otakup0pe/erl_llm"}]}
+]}.
