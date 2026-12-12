@@ -82,6 +82,8 @@ The final expression returns `<<"Hello!">>`.
   handles retries for chat. Orchestrators implement `chat/2` and can expose
   `embeddings/2` through the separate [orchestrator behaviour](src/erl_llm_orchestrator.erl).
 
+For the latest release, see the [generated API reference](https://otakup0pe.github.io/erl_llm/).
+
 See the [runtime API and types](src/erl_llm.erl) and
 [backend behaviour](src/erl_llm_backend.erl) for the full specs.
 
