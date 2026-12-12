@@ -1,11 +1,21 @@
 -module(erl_llm_backoff).
 
+-moduledoc """
+Validate exponential backoff options shared by retry policies.
+""".
+
 -export([delay/1, delay/2, validate/1]).
 
 -define(DEFAULT_BASE_MS, 1000).
 -define(DEFAULT_MAX_MS, 60000).
 -define(DEFAULT_JITTER, 0.5).
 
+-doc """
+Validate a map containing any of `base_ms`, `max_ms` and `jitter`.
+Delays are non-negative integers with `base_ms` no greater than `max_ms`.
+Jitter is a number between zero and one. Defaults are 1,000 ms,
+60,000 ms and 0.5 respectively.
+""".
 -spec validate(term()) ->
     ok |
     {error, {unknown_option, atom()} |
@@ -41,10 +51,12 @@ validate_values(Base, Max, _Jitter) when Base > Max ->
 validate_values(_Base, _Max, _Jitter) ->
     ok.
 
+-doc false.
 -spec delay(non_neg_integer()) -> non_neg_integer().
 delay(Attempt) ->
     delay(Attempt, #{}).
 
+-doc false.
 -spec delay(non_neg_integer(), map()) -> non_neg_integer().
 delay(Attempt, Opts) when is_integer(Attempt), Attempt >= 0, is_map(Opts) ->
     Base = maps:get(base_ms, Opts, ?DEFAULT_BASE_MS),

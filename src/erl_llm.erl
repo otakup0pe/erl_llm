@@ -1,5 +1,19 @@
 -module(erl_llm).
 
+-moduledoc """
+Provider-neutral values and a single-backend chat runtime.
+
+Use the `new_*` constructors to build messages and results. Treat the
+returned values as opaque and read them through the accessors in this
+module. Adapters can attach extensions under their provider ID and callers
+can opt in to them with `provider_data/2`.
+
+`chat/2` validates requests and can retry the selected backend. An
+`erl_llm_orchestrator` implementation owns provider selection and failover.
+Embedding calls are made through an adapter or orchestrator that implements
+the optional embedding callback.
+""".
+
 -export([contract_version/0, chat/1, chat/2]).
 -export([validate_result/1, validate_embedding_result/1, validate_outcome/1]).
 -export([
@@ -217,15 +231,34 @@
     metadata := map()
 }.
 
+-doc """
+Return the version of the backend contract. An adapter declares the
+contract version it implements independently of its release version.
+""".
 -spec contract_version() -> 2.
 contract_version() ->
     2.
 
+-doc false.
 -spec chat([message()]) ->
     {ok, response()} | {error, error()} | {error, term()}.
 chat(Messages) ->
     chat(Messages, #{}).
 
+-doc """
+Send a conversation through the specified backend.
+
+`backend` is the adapter module. `max_retries` is the number of extra
+attempts after the first and defaults to zero. `backoff` accepts the
+options documented by `erl_llm_backoff:validate/1`. The runtime consumes
+these three keys and passes the remaining options to the adapter.
+
+Successful sends return `{ok, Response}`. A provider failure returns a
+neutral error, while an unavailable backend or a contract mismatch
+returns a tagged setup reason. An option validator's error is returned
+directly. A malformed send result becomes an `invalid_provider_return`
+error. Exceptions raised by the adapter propagate to the caller.
+""".
 -spec chat([message()], map()) ->
     {ok, response()} | {error, error()} | {error, term()}.
 chat(Messages, Opts) when is_list(Messages), is_map(Opts) ->
@@ -364,6 +397,9 @@ maybe_retry(Result, _Backend, _Messages, _BackendOpts,
             _Attempt, _MaxRetries, _Backoff) ->
     Result.
 
+-doc """
+Check a chat result for a valid neutral response or error.
+""".
 -spec validate_result(term()) ->
     ok |
     {error, {invalid_response, term()} |
@@ -382,6 +418,9 @@ validate_result({error, Error}) ->
 validate_result(Other) ->
     {error, {invalid_provider_return, Other}}.
 
+-doc """
+Check an embedding result for a valid neutral response or error.
+""".
 -spec validate_embedding_result(term()) ->
     ok |
     {error, {invalid_embedding_response, term()} |
@@ -400,6 +439,10 @@ validate_embedding_result({error, Error}) ->
 validate_embedding_result(Other) ->
     {error, {invalid_provider_return, Other}}.
 
+-doc """
+Check a generic result envelope. The success payload can be any term.
+The failure payload must be a neutral error.
+""".
 -spec validate_outcome(term()) ->
     ok |
     {error, {invalid_error, term()} | {invalid_provider_return, term()}}.
@@ -413,6 +456,11 @@ validate_outcome({error, Error}) ->
 validate_outcome(Other) ->
     {error, {invalid_provider_return, Other}}.
 
+-doc """
+Describe a tool for an adapter. `name` is required. `parameters` defaults
+to an empty map, `description` to an empty binary and `strict` to `false`.
+The adapter translates the definition into the provider's request format.
+""".
 -spec new_tool(tool_config()) -> tool().
 new_tool(#{name := Name} = Config) when is_binary(Name) ->
     Tool = #{
@@ -426,20 +474,34 @@ new_tool(#{name := Name} = Config) when is_binary(Name) ->
     true = valid_tool(Tool),
     Tool.
 
+-doc "Return the name used to match a tool call to its definition.".
 -spec tool_name(tool()) -> binary().
 tool_name(#{'$erl_llm' := tool, name := Name}) -> Name.
 
+-doc """
+Return the tool description sent to the model. An omitted description is an
+empty binary.
+""".
 -spec tool_description(tool()) -> binary().
 tool_description(#{'$erl_llm' := tool, description := Description}) ->
     Description.
 
+-doc """
+Return the parameter schema sent to the adapter. An omitted schema is an
+empty map.
+""".
 -spec tool_parameters(tool()) -> map().
 tool_parameters(#{'$erl_llm' := tool, parameters := Parameters}) ->
     Parameters.
 
+-doc "Return whether the tool requests strict schema handling.".
 -spec tool_strict(tool()) -> boolean().
 tool_strict(#{'$erl_llm' := tool, strict := Strict}) -> Strict.
 
+-doc """
+Represent a requested tool invocation. `id` and `name` are binaries and
+`arguments` is a decoded map. Use the same ID in the eventual tool reply.
+""".
 -spec new_tool_call(tool_call_config()) -> tool_call().
 new_tool_call(#{id := Id, name := Name, arguments := Arguments} = Config)
   when is_binary(Id), is_binary(Name), is_map(Arguments) ->
@@ -453,16 +515,27 @@ new_tool_call(#{id := Id, name := Name, arguments := Arguments} = Config)
     true = valid_tool_call(ToolCall),
     ToolCall.
 
+-doc "Return the ID used to correlate the invocation with a tool reply.".
 -spec tool_call_id(tool_call()) -> binary().
 tool_call_id(#{'$erl_llm' := tool_call, id := Id}) -> Id.
 
+-doc "Return the name of the tool to invoke.".
 -spec tool_call_name(tool_call()) -> binary().
 tool_call_name(#{'$erl_llm' := tool_call, name := Name}) -> Name.
 
+-doc "Return the decoded arguments as a map.".
 -spec tool_call_arguments(tool_call()) -> map().
 tool_call_arguments(#{'$erl_llm' := tool_call, arguments := Arguments}) ->
     Arguments.
 
+-doc """
+Create a message for the selected role.
+
+System and user messages require binary `content`. Assistant messages
+may carry binary content, a list of tool calls, or both. A tool reply
+requires binary content and the `tool_call_id` of the matching invocation.
+Invalid input raises an exception.
+""".
 -spec new_message(message_config()) -> message().
 new_message(#{role := Role} = Config)
   when Role =:= system; Role =:= user; Role =:= assistant; Role =:= tool ->
@@ -477,20 +550,38 @@ new_message(#{role := Role} = Config)
     true = valid_message(Message),
     Message.
 
+-doc "Return the role that determines how the message is interpreted.".
 -spec message_role(message()) -> role().
 message_role(#{'$erl_llm' := message, role := Role}) -> Role.
 
+-doc """
+Return the binary content. An assistant message can have `undefined`
+content.
+""".
 -spec message_content(message()) -> binary() | undefined.
 message_content(#{'$erl_llm' := message, content := Content}) -> Content.
 
+-doc """
+Return the assistant's tool calls. Roles without tool calls return an empty
+list.
+""".
 -spec message_tool_calls(message()) -> [tool_call()].
 message_tool_calls(#{'$erl_llm' := message, tool_calls := ToolCalls}) ->
     ToolCalls.
 
+-doc """
+Return the invocation ID carried by a tool reply. Other roles return
+`undefined`.
+""".
 -spec message_tool_call_id(message()) -> binary() | undefined.
 message_tool_call_id(#{'$erl_llm' := message, tool_call_id := ToolCallId}) ->
     ToolCallId.
 
+-doc """
+Wrap one response message. The `index` is non-negative and defaults to
+zero. Set `finish_reason` when the reason the provider stopped is known.
+Preserve an unmapped provider reason as `{provider, Reason}`.
+""".
 -spec new_output(output_config()) -> output().
 new_output(#{message := Message} = Config) ->
     Output = #{
@@ -503,18 +594,28 @@ new_output(#{message := Message} = Config) ->
     true = valid_output(Output),
     Output.
 
+-doc "Return the non-negative index of the output within a response.".
 -spec output_index(output()) -> non_neg_integer().
 output_index(#{'$erl_llm' := output, index := Index}) -> Index.
 
+-doc "Return the message carried by this output.".
 -spec output_message(output()) -> message().
 output_message(#{'$erl_llm' := output, message := Message}) -> Message.
 
+-doc """
+Return a normalized finish reason, a provider-specific reason, or
+`undefined`.
+""".
 -spec output_finish_reason(output()) -> finish_reason().
 output_finish_reason(
     #{'$erl_llm' := output, finish_reason := FinishReason}
 ) ->
     FinishReason.
 
+-doc """
+Create token counts. Input and output counts default to zero. The total
+defaults to their sum and may be supplied separately by the adapter.
+""".
 -spec new_usage(usage_config()) -> usage().
 new_usage(Config) when is_map(Config) ->
     Input = maps:get(input_tokens, Config, 0),
@@ -529,15 +630,22 @@ new_usage(Config) when is_map(Config) ->
     true = valid_usage(Usage),
     Usage.
 
+-doc "Return the input token count carried by the usage value.".
 -spec usage_input_tokens(usage()) -> non_neg_integer().
 usage_input_tokens(#{'$erl_llm' := usage, input_tokens := Tokens}) -> Tokens.
 
+-doc "Return the generated token count carried by the usage value.".
 -spec usage_output_tokens(usage()) -> non_neg_integer().
 usage_output_tokens(#{'$erl_llm' := usage, output_tokens := Tokens}) -> Tokens.
 
+-doc "Return the supplied total or the sum calculated when usage was constructed.".
 -spec usage_total_tokens(usage()) -> non_neg_integer().
 usage_total_tokens(#{'$erl_llm' := usage, total_tokens := Tokens}) -> Tokens.
 
+-doc """
+Create a chat response from a list of neutral `outputs`. Model, response
+ID, request ID and cost are optional. Usage defaults to zero counts.
+""".
 -spec new_response(response_config()) -> response().
 new_response(#{outputs := Outputs} = Config) when is_list(Outputs) ->
     Response = #{
@@ -553,25 +661,38 @@ new_response(#{outputs := Outputs} = Config) when is_list(Outputs) ->
     true = valid_response(Response),
     Response.
 
+-doc "Return the provider's response identifier when present.".
 -spec response_id(response()) -> binary() | undefined.
 response_id(#{'$erl_llm' := response, id := Id}) -> Id.
 
+-doc "Return the model reported for the response when present.".
 -spec response_model(response()) -> binary() | undefined.
 response_model(#{'$erl_llm' := response, model := Model}) -> Model.
 
+-doc "Return the list of neutral outputs supplied by the adapter.".
 -spec response_outputs(response()) -> [output()].
 response_outputs(#{'$erl_llm' := response, outputs := Outputs}) -> Outputs.
 
+-doc """
+Return the response's usage value. An omitted usage value contains zero
+counts.
+""".
 -spec response_usage(response()) -> usage().
 response_usage(#{'$erl_llm' := response, usage := Usage}) -> Usage.
 
+-doc "Return the cost reported by the adapter, or `undefined` when omitted.".
 -spec response_cost(response()) -> number() | undefined.
 response_cost(#{'$erl_llm' := response, cost := Cost}) -> Cost.
 
+-doc "Return the provider request identifier when available for tracing.".
 -spec response_request_id(response()) -> binary() | undefined.
 response_request_id(#{'$erl_llm' := response, request_id := RequestId}) ->
     RequestId.
 
+-doc """
+Create a single indexed embedding. `vector` must be a non-empty list
+of numbers. Supply an `index` when representing a batched response.
+""".
 -spec new_embedding(embedding_config()) -> embedding().
 new_embedding(#{vector := Vector} = Config) when is_list(Vector) ->
     Embedding = #{
@@ -583,12 +704,18 @@ new_embedding(#{vector := Vector} = Config) when is_list(Vector) ->
     true = valid_embedding(Embedding),
     Embedding.
 
+-doc "Return the embedding's non-negative index within the batch.".
 -spec embedding_index(embedding()) -> non_neg_integer().
 embedding_index(#{'$erl_llm' := embedding, index := Index}) -> Index.
 
+-doc "Return the non-empty list of numeric coordinates.".
 -spec embedding_vector(embedding()) -> [number()].
 embedding_vector(#{'$erl_llm' := embedding, vector := Vector}) -> Vector.
 
+-doc """
+Create an embedding response from a list of neutral `embeddings`.
+Model, usage and request ID can accompany the vectors.
+""".
 -spec new_embedding_response(embedding_response_config()) ->
     embedding_response().
 new_embedding_response(#{embeddings := Embeddings} = Config)
@@ -604,28 +731,41 @@ new_embedding_response(#{embeddings := Embeddings} = Config)
     true = valid_embedding_response(Response),
     Response.
 
+-doc "Return the model reported for the embedding response when present.".
 -spec embedding_response_model(embedding_response()) ->
     binary() | undefined.
 embedding_response_model(
     #{'$erl_llm' := embedding_response, model := Model}
 ) -> Model.
 
+-doc "Return the list of indexed embeddings in the response.".
 -spec embedding_response_embeddings(embedding_response()) -> [embedding()].
 embedding_response_embeddings(
     #{'$erl_llm' := embedding_response, embeddings := Embeddings}
 ) -> Embeddings.
 
+-doc """
+Return the embedding usage value. An omitted usage value contains zero
+counts.
+""".
 -spec embedding_response_usage(embedding_response()) -> usage().
 embedding_response_usage(
     #{'$erl_llm' := embedding_response, usage := Usage}
 ) -> Usage.
 
+-doc "Return the provider request identifier when available for tracing.".
 -spec embedding_response_request_id(embedding_response()) ->
     binary() | undefined.
 embedding_response_request_id(
     #{'$erl_llm' := embedding_response, request_id := RequestId}
 ) -> RequestId.
 
+-doc """
+Create a neutral failure with an atom `type` and binary `message`.
+`code` is an optional integer. Set a boolean `retryable` in `metadata`
+to override the default retry classification. A positive integer
+`retry_after_ms` supplies a minimum delay if a retry is made.
+""".
 -spec new_error(error_config()) -> error().
 new_error(#{type := Type, message := Message} = Config)
   when is_atom(Type), is_binary(Message) ->
@@ -639,18 +779,32 @@ new_error(#{type := Type, message := Message} = Config)
     true = valid_error(Error),
     Error.
 
+-doc "Return the neutral failure category used by callers to select a policy.".
 -spec error_type(error()) -> atom().
 error_type(#{'$erl_llm' := error, type := Type}) -> Type.
 
+-doc "Return the integer error code when the adapter supplies one.".
 -spec error_code(error()) -> integer() | undefined.
 error_code(#{'$erl_llm' := error, code := Code}) -> Code.
 
+-doc "Return the human-readable description supplied with the error.".
 -spec error_message(error()) -> binary().
 error_message(#{'$erl_llm' := error, message := Message}) -> Message.
 
+-doc """
+Return the error details, including retry overrides and provider hints when
+supplied.
+""".
 -spec error_metadata(error()) -> map().
 error_metadata(#{'$erl_llm' := error, metadata := Metadata}) -> Metadata.
 
+-doc """
+Find a provider-specific extension in a neutral value.
+
+Returns `{ok, Value}` when `Provider` has an entry and `error` when it
+is absent. A consumer needs the provider's contract to interpret the
+extension.
+""".
 -spec provider_data(
     tool() | tool_call() | message() | output() | usage() | response() |
     embedding() | embedding_response(),

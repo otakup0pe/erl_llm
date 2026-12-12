@@ -1,7 +1,16 @@
 -module(erl_llm_retry).
 
+-moduledoc """
+Shared retry classification and delay for callers that own retry policy.
+""".
+
 -export([retryable/1, delay/2]).
 
+-doc """
+Read a boolean `retryable` override first. Otherwise, timeouts, connection
+failures, rate limits and overloaded responses are retryable. Neutral
+`server_error` values are retryable for codes 500, 502, 503, 504 and 529.
+""".
 -spec retryable(erl_llm:error()) -> boolean().
 retryable(Error) ->
     case maps:find(retryable, erl_llm:error_metadata(Error)) of
@@ -22,6 +31,11 @@ retryable_by_type(server_error, Code)
     true;
 retryable_by_type(Type, _Code) when is_atom(Type) -> false.
 
+-doc """
+Return the retry delay in milliseconds for a zero-based `attempt` and
+validated `backoff` options. A positive `retry_after_ms` from the error
+can extend the delay past the calculated backoff.
+""".
 -spec delay(erl_llm:error(),
             #{attempt := non_neg_integer(), backoff := map(), _ => _}) ->
     non_neg_integer().
